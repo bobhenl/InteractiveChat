@@ -28,6 +28,13 @@ public class Version implements Comparable<Version> {
         if (version == null) {
             throw new IllegalArgumentException("Version can not be null");
         }
+        // HeartSMP: accept a build suffix such as "2026.1.3.0-heartsmp" (compared by its numeric part only).
+        // Without this the fork's own plugin version, which ConfigDataFixer writes back as ConfigVersion,
+        // would fail to parse on the next startup.
+        int suffix = version.indexOf('-');
+        if (suffix > 0) {
+            version = version.substring(0, suffix);
+        }
         if (!version.matches("[0-9]+(\\.[0-9]+)*")) {
             throw new IllegalArgumentException("Invalid version format");
         }

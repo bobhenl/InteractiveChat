@@ -57,6 +57,7 @@ import com.loohp.interactivechat.utils.InteractiveChatComponentSerializer;
 import com.loohp.interactivechat.utils.JsonUtils;
 import com.loohp.interactivechat.utils.MCVersion;
 import com.loohp.interactivechat.utils.PlayerUtils;
+import com.loohp.interactivechat.utils.RegexCache;
 import com.loohp.platformscheduler.Scheduler;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextReplacementConfig;
@@ -134,7 +135,7 @@ public class OutMessagePacket {
             component = ComponentModernizing.modernize(component);
             String legacyText = LegacyComponentSerializer.legacySection().serializeOr(component, "");
             try {
-                if (legacyText.isEmpty() || InteractiveChat.messageToIgnore.stream().anyMatch(legacyText::matches)) {
+                if (legacyText.isEmpty() || InteractiveChat.messageToIgnore.stream().anyMatch(each -> RegexCache.get(each).matcher(legacyText).matches())) {
                     SERVICE.send(packet, receiver, messageUUID);
                     return;
                 }
