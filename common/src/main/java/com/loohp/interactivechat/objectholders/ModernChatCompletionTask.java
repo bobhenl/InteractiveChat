@@ -65,6 +65,11 @@ public class ModernChatCompletionTask implements Listener {
 
     private void run() {
         Scheduler.runTaskTimerAsynchronously(InteractiveChat.plugin, () -> {
+            // HeartSMP: this timer runs async, so it can read a player from the online list just before
+            // onQuit removes them and then re-add them via computeIfAbsent below. Nothing removed that entry
+            // again, so the map kept the CraftPlayer (and its connection) alive forever. Drop every entry
+            // whose key is no longer the current online Player object for that UUID.
+            registered.keySet().removeIf(p -> Bukkit.getPlayer(p.getUniqueId()) != p);
             if (InteractiveChat.chatTabCompletionsEnabled) {
                 Collection<? extends Player> tabCompleters = Bukkit.getOnlinePlayers();
                 if (tabCompleters.isEmpty()) {
@@ -101,6 +106,9 @@ public class ModernChatCompletionTask implements Listener {
                 }
 
                 for (Player tabCompleter : tabCompleters) {
+                    if (Bukkit.getPlayer(tabCompleter.getUniqueId()) != tabCompleter) {
+                        continue; // HeartSMP: quit since the online list was taken, do not re-register
+                    }
                     Set<String> tab = new HashSet<>();
 
                     for (int i = 0; i < placeholders.size(); i++) {
@@ -117,6 +125,10 @@ public class ModernChatCompletionTask implements Listener {
                     }
 
                     Set<String> oldList = registered.computeIfAbsent(tabCompleter, k -> ConcurrentHashMap.newKeySet());
+                    if (Bukkit.getPlayer(tabCompleter.getUniqueId()) != tabCompleter) {
+                        registered.remove(tabCompleter); // HeartSMP: quit raced with the line above
+                        continue;
+                    }
                     if (tab.size() == oldList.size() && oldList.containsAll(tab)) {
                         continue; // HeartSMP: unchanged, nothing to send (same outcome as empty add/remove diffs)
                     }
