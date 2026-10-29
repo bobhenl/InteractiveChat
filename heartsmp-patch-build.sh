@@ -12,13 +12,13 @@
 #
 # Usage: heartsmp-patch-build.sh <upstream InteractiveChat-2026.1.3.0 jar> <output jar>
 # Needs: JAVA_HOME (JDK 17+), unzip, zip-capable `jar` tool, and in ~/.m2: paper-api 26.2, bungeecord-chat,
-# guava, adventure-api/key 5.2.0, examination-api (compile-only, for Bukkit API signatures).
+# guava, adventure-api/key 5.2.0, examination-api, ProtocolLib 5.3.0 (compile-only, for API signatures).
 set -euo pipefail
 
 BASE_JAR="$1"
 OUT_JAR="$2"
 BASE_VERSION="2026.1.3.0"
-NEW_VERSION="2026.1.3.0-heartsmp"
+NEW_VERSION="2026.1.3.0-heartsmp3"
 REPO="$(cd "$(dirname "$0")" && pwd)"
 M2="${M2_REPO:-$HOME/.m2/repository}"
 JAVA_BIN="${JAVA_HOME:?set JAVA_HOME}/bin"
@@ -32,10 +32,14 @@ fi
 trap 'rm -rf "$WORK"' EXIT
 
 CHANGED=(
+  common/src/main/java/com/loohp/interactivechat/config/ConfigManager.java
+  common/src/main/java/com/loohp/interactivechat/listeners/packet/MessagePacketHandler.java
   common/src/main/java/com/loohp/interactivechat/listeners/packet/listeners/OutMessagePacket.java
+  common/src/main/java/com/loohp/interactivechat/listeners/packet/listeners/UnchangedMessageFastPath.java
   common/src/main/java/com/loohp/interactivechat/modules/PlayernameDisplay.java
   common/src/main/java/com/loohp/interactivechat/modules/ProcessExternalMessage.java
   common/src/main/java/com/loohp/interactivechat/objectholders/ModernChatCompletionTask.java
+  common/src/main/java/com/loohp/interactivechat/platform/protocollib/ProtocolLibOutMessagePacketHelper.java
   common/src/main/java/com/loohp/interactivechat/updater/Version.java
   common/src/main/java/com/loohp/interactivechat/utils/ChatColorUtils.java
   common/src/main/java/com/loohp/interactivechat/utils/ComponentReplacing.java
@@ -67,7 +71,8 @@ for dep in \
   com/google/guava/guava/33.5.0-jre/guava-33.5.0-jre.jar \
   net/kyori/adventure-api/5.2.0/adventure-api-5.2.0.jar \
   net/kyori/adventure-key/5.2.0/adventure-key-5.2.0.jar \
-  net/kyori/examination-api/1.3.0/examination-api-1.3.0.jar; do
+  net/kyori/examination-api/1.3.0/examination-api-1.3.0.jar \
+  com/comphenix/protocol/ProtocolLib/5.3.0/ProtocolLib-5.3.0.jar; do
   CP="$CP$SEP$(to_native "$M2/$dep")"
 done
 
@@ -79,8 +84,10 @@ if "$JAVA_BIN/javap" -v $(find "$WORK/classes" -name '*.class') | grep -E 'net/k
 fi
 
 cp "$BASE_JAR" "$OUT_JAR"
-for r in plugin.yml bungee.yml velocity-plugin.json config.yml config_proxy.yml; do
+for r in plugin.yml bungee.yml velocity-plugin.json config_proxy.yml; do
   unzip -p "$BASE_JAR" "$r" | sed "s/$BASE_VERSION/$NEW_VERSION/" > "$WORK/res/$r"
 done
+# config.yml comes from this repo (it has the HeartSMP settings), filtered like Maven would.
+tr -d '\r' < "$REPO/common/src/main/resources/config.yml" | sed 's/\${project\.version}/'"$NEW_VERSION"'/' > "$WORK/res/config.yml"
 "$JAVA_BIN/jar" uf "$(to_native "$OUT_JAR")" -C "$(to_native "$WORK/classes")" . -C "$(to_native "$WORK/res")" .
 echo "Built $OUT_JAR"
