@@ -25,6 +25,8 @@ import com.loohp.interactivechat.api.events.PostPacketComponentProcessEvent;
 import com.loohp.interactivechat.api.events.PreChatPacketSendEvent;
 import com.loohp.interactivechat.api.events.PrePacketComponentProcessEvent;
 import com.loohp.interactivechat.hooks.bedrock.BedrockHook;
+import com.loohp.interactivechat.modules.PlayernameDisplay;
+import com.loohp.interactivechat.utils.ComponentConversionCache;
 import com.loohp.interactivechat.objectholders.CustomPlaceholder;
 import com.loohp.interactivechat.objectholders.CustomPlaceholder.ParsePlayer;
 import com.loohp.interactivechat.objectholders.ICPlaceholder;
@@ -46,9 +48,14 @@ import org.bukkit.event.Listener;
 import org.bukkit.plugin.RegisteredListener;
 
 import java.lang.reflect.Field;
+import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.regex.Pattern;
 
 /**
@@ -66,6 +73,11 @@ public class UnchangedMessageFastPath {
 
     /** Settings.FastPathUnchangedMessages, set by ConfigManager.loadConfig (kept here, not in InteractiveChat). */
     public static volatile boolean enabled = true;
+    /** Settings.FastPathStatsLogMinutes: every N minutes log why messages took the full path, 0 = off. */
+    public static volatile int statsLogMinutes = 0;
+
+    private static final ConcurrentHashMap<String, LongAdder> STATS = new ConcurrentHashMap<>();
+    private static final AtomicLong NEXT_STATS_LOG = new AtomicLong(0);
 
     // ProcessCommands / ProcessAccurateSender (PATTERN_0/1) and Registry.ID_PATTERN all need one of these literals.
     private static final String COMMAND_ID_TAG = "<cmd=";
@@ -97,24 +109,71 @@ public class UnchangedMessageFastPath {
         if (!enabled) {
             return false;
         }
+        String reason = fullPathReason(component, receiver);
+        count(reason == null ? "fast path" : reason);
+        return reason == null;
+    }
+
+    /**
+     * Counts one message for the stats log. OutMessagePacket also counts the messages that never reach the check.
+     */
+    public static void count(String reason) {
+        int minutes = statsLogMinutes;
+        if (minutes <= 0) {
+            return;
+        }
+        STATS.computeIfAbsent(reason, k -> new LongAdder()).increment();
+        long now = System.currentTimeMillis();
+        long next = NEXT_STATS_LOG.get();
+        if (next == 0) {
+            NEXT_STATS_LOG.compareAndSet(0, now + minutes * 60000L);
+        } else if (now >= next && NEXT_STATS_LOG.compareAndSet(next, now + minutes * 60000L)) {
+            logStats(minutes);
+        }
+    }
+
+    private static void logStats(int minutes) {
+        List<Map.Entry<String, Long>> entries = new ArrayList<>();
+        long total = 0;
+        for (Map.Entry<String, LongAdder> entry : STATS.entrySet()) {
+            long value = entry.getValue().sumThenReset();
+            if (value > 0) {
+                entries.add(new AbstractMap.SimpleEntry<>(entry.getKey(), value));
+                total += value;
+            }
+        }
+        entries.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+        StringBuilder sb = new StringBuilder("[HeartSMP] Messages in the last ").append(minutes).append(" min: ").append(total);
+        for (Map.Entry<String, Long> entry : entries) {
+            sb.append(" | ").append(entry.getKey()).append(": ").append(entry.getValue());
+        }
+        sb.append(" | ").append(ComponentConversionCache.statsAndReset());
+        InteractiveChat.plugin.getLogger().info(sb.toString());
+    }
+
+    /**
+     * @return null when processing could not change the message for this receiver, otherwise a short reason.
+     */
+    private static String fullPathReason(Component component, Player receiver) {
 
         // Steps that cannot be predicted cheaply, or that depend on a sender/remote state: never fast path.
         // Bungeecord mode: remote senders, delayed reprocessing and placeholder forwarding.
         // !UseAccurateSenderParser: SenderFinder can find a sender in any message (and removes entries from
         // InteractiveChat.messages as a side effect).
         if (InteractiveChat.bungeecordMode || !InteractiveChat.useAccurateSenderFinder) {
-            return false;
+            return "config: bungeecord or !UseAccurateSenderParser";
         }
-        // PlayernameDisplay, TritonHook.parseLanguageChat and CraftEngineFontCompatibility can touch any message.
-        if (InteractiveChat.usePlayerName || InteractiveChat.tritonHook) {
-            return false;
+        // TritonHook.parseLanguageChat and CraftEngineFontCompatibility can touch any message. PlayernameDisplay is
+        // checked against the plain text below.
+        if (InteractiveChat.tritonHook) {
+            return "config: triton";
         }
         if (InteractiveChat.craftEngineFontCompatibility && !InteractiveChat.craftEngineFontCompatibilityFonts.isEmpty()) {
-            return false;
+            return "config: craftengine fonts";
         }
         // ComponentStyling.stripColor for receivers with chat colors disabled.
         if (!PlayerUtils.canChatColor(receiver)) {
-            return false;
+            return "receiver: chat colors off";
         }
 
         // One walk: IC plain text (same string as InteractiveChatComponentSerializer.plainText(), which every module
@@ -124,7 +183,7 @@ public class UnchangedMessageFastPath {
 
         // HoverableItemDisplay adds a click event to every component with a show_item hover.
         if (scan.showItem && InteractiveChat.translateHoverableItems && InteractiveChat.itemGUI) {
-            return false;
+            return "show_item hover";
         }
 
         String plain;
@@ -137,25 +196,32 @@ public class UnchangedMessageFastPath {
         }
 
         if (plain.contains(COMMAND_ID_TAG) || plain.contains(CHAT_ID_TAG) || plain.contains(MENTION_TAG_PREFIX)) {
-            return false;
+            return "id or mention tag";
         }
 
-        if (!listenersAllowFastPath(receiver, plain)) {
-            return false;
+        String listener = listenersBlockingFastPath(receiver, plain);
+        if (listener != null) {
+            return "listener " + listener;
+        }
+
+        // PlayernameDisplay only changes a message whose adventure plain text contains an online player's name,
+        // display name or nickname. Check that exact text, plus the scan text to be careful.
+        if (InteractiveChat.usePlayerName && (PlayernameDisplay.anyNameIn(plain) || PlayernameDisplay.anyNameIn(PlainTextComponentSerializer.plainText().serialize(component)))) {
+            return "player name";
         }
 
         if (InteractiveChat.version.isNewerOrEqualTo(MCVersion.V1_16) && InteractiveChat.fontTags && containsIgnoreCase(plain, FONT_TAG)) {
-            return false;
+            return "font tag";
         }
 
         if (InteractiveChat.useInventory && InteractiveChat.invPlaceholder.getKeyword().matcher(plain).find()) {
-            return false;
+            return "inv keyword";
         }
         if (InteractiveChat.useEnder && InteractiveChat.enderPlaceholder.getKeyword().matcher(plain).find()) {
-            return false;
+            return "ender keyword";
         }
         if (InteractiveChat.useItem && InteractiveChat.itemPlaceholder.getKeyword().matcher(plain).find()) {
-            return false;
+            return "item keyword";
         }
 
         // CustomPlaceholderDisplay: with no sender, SENDER placeholders use the keyword as it is; VIEWER placeholders
@@ -168,11 +234,11 @@ public class UnchangedMessageFastPath {
             CustomPlaceholder cp = (CustomPlaceholder) icplaceholder;
             Pattern keyword = cp.getKeyword();
             if (keyword.matcher(plain).find()) {
-                return false;
+                return "placeholder " + cp.getName();
             }
             if (cp.getParseKeyword() && cp.getParsePlayer().equals(ParsePlayer.VIEWER)) {
                 if (!isUnaffectedByPlaceholderParsing(keyword.pattern()) || RegexCache.get(keyword.pattern()).matcher(plain).find()) {
-                    return false;
+                    return "viewer placeholder " + cp.getName();
                 }
             }
         }
@@ -181,7 +247,7 @@ public class UnchangedMessageFastPath {
             for (CustomPlaceholder cp : WebData.getInstance().getSpecialPlaceholders()) {
                 Pattern keyword = cp.getKeyword();
                 if (!isUnaffectedByPlaceholderParsing(keyword.pattern()) || keyword.matcher(plain).find() || RegexCache.get(keyword.pattern()).matcher(plain).find()) {
-                    return false;
+                    return "special placeholder";
                 }
             }
         }
@@ -191,11 +257,11 @@ public class UnchangedMessageFastPath {
         if (InteractiveChat.clickableCommands) {
             String literal = getCommandsLiteral();
             if (literal == null || containsIgnoreCase(plain, literal)) {
-                return false;
+                return "clickable command";
             }
         }
 
-        return true;
+        return null;
     }
 
     /**
@@ -208,26 +274,29 @@ public class UnchangedMessageFastPath {
      * - InteractiveChat's own BedrockHook (PreChatPacketSendEvent): records messages for Bedrock receivers' recent
      *   messages form -> full path for Bedrock receivers.
      */
-    private static boolean listenersAllowFastPath(Player receiver, String plain) {
+    private static String listenersBlockingFastPath(Player receiver, String plain) {
         for (RegisteredListener registeredListener : PrePacketComponentProcessEvent.getHandlerList().getRegisteredListeners()) {
             Listener listener = registeredListener.getListener();
             if (!listener.getClass().getName().equals(DISCORDSRV_ADDON_INBOUND_LISTENER) || !isAttachmentDataEmpty(listener.getClass())) {
-                return false;
+                return listener.getClass().getName();
             }
         }
         for (RegisteredListener registeredListener : PostPacketComponentProcessEvent.getHandlerList().getRegisteredListeners()) {
             Listener listener = registeredListener.getListener();
             if (!listener.getClass().getName().equals(DISCORDSRV_ADDON_COMMANDS_LISTENER) || plain.contains(DISCORDSRV_ADDON_SHARE_TAG)) {
-                return false;
+                return listener.getClass().getName();
             }
         }
         for (RegisteredListener registeredListener : PreChatPacketSendEvent.getHandlerList().getRegisteredListeners()) {
             Listener listener = registeredListener.getListener();
-            if (!(listener instanceof BedrockHook) || BedrockHook.isBedrockPlayer(receiver.getUniqueId())) {
-                return false;
+            if (!(listener instanceof BedrockHook)) {
+                return listener.getClass().getName();
+            }
+            if (BedrockHook.isBedrockPlayer(receiver.getUniqueId())) {
+                return "BedrockHook (Bedrock receiver)";
             }
         }
-        return true;
+        return null;
     }
 
     private static boolean isAttachmentDataEmpty(Class<?> listenerClass) {
@@ -304,6 +373,11 @@ public class UnchangedMessageFastPath {
         } else if (component instanceof TranslatableComponent) {
             TranslatableComponent translatable = (TranslatableComponent) component;
             result.plain.append(translatable.key());
+            // Not part of IC's plain text, but adventure's plain serializer (used by PlayernameDisplay) can show it.
+            // Extra text only makes every check here more careful.
+            if (translatable.fallback() != null) {
+                result.plain.append('\n').append(translatable.fallback());
+            }
             List<? extends ComponentLike> arguments = translatable.arguments();
             if (!arguments.isEmpty()) {
                 result.plain.append("(");

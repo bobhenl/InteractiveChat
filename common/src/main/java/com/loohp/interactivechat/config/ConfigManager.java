@@ -122,6 +122,7 @@ public class ConfigManager {
         InteractiveChat.useAccurateSenderFinder = getConfig().getBoolean("Settings.UseAccurateSenderParser");
         // HeartSMP: send messages InteractiveChat would not change without processing them (default on when missing)
         UnchangedMessageFastPath.enabled = getConfig().getBoolean("Settings.FastPathUnchangedMessages", true);
+        UnchangedMessageFastPath.statsLogMinutes = getConfig().getInt("Settings.FastPathStatsLogMinutes", 0);
         InteractiveChat.tagEveryIdentifiableMessage = getConfig().getBoolean("Settings.TagEveryIdentifiableMessage");
 
         String colorCodeString = getConfig().getString("Chat.TranslateAltColorCode");

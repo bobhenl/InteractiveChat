@@ -75,6 +75,25 @@ public class PlayernameDisplay {
         names = null;
     }
 
+    /**
+     * HeartSMP: true when process could change a message with this plain text, i.e. some online name occurs in it
+     * (same case rule as process). Also true while the name cache is being rebuilt.
+     */
+    public static boolean anyNameIn(String plain) {
+        Collection<ReplaceTextBundle> names = PlayernameDisplay.names;
+        if (names == null) {
+            return true;
+        }
+        String plainLower = InteractiveChat.usePlayerNameCaseSensitive ? null : plain.toLowerCase();
+        for (ReplaceTextBundle entry : names) {
+            String placeholder = entry.getPlaceholder();
+            if (plainLower == null ? plain.contains(placeholder) : plainLower.contains(placeholder.toLowerCase())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static Component process(Component component, Optional<ICPlayer> sender, Player receiver, long unix) {
         Collection<ReplaceTextBundle> names = PlayernameDisplay.names;
         if (names == null) {

@@ -140,7 +140,11 @@ public class OutMessagePacket {
             // just writes the component back and when no sender was determined from the packet. keyTime/keyPlayer
             // would only be filled for the duration of this message and messagesCounter was already counted.
             // Toggle: Settings.FastPathUnchangedMessages. See UnchangedMessageFastPath for the checks.
-            if (determinedSender == null && MessagePacketHandler.isFastPathEligible() && UnchangedMessageFastPath.isUnchanged(component, receiver)) {
+            if (determinedSender != null) {
+                UnchangedMessageFastPath.count("sender determined");
+            } else if (!MessagePacketHandler.isFastPathEligible()) {
+                UnchangedMessageFastPath.count("packet type not eligible");
+            } else if (UnchangedMessageFastPath.isUnchanged(component, receiver)) {
                 SERVICE.send(packet, receiver, messageUUID);
                 return;
             }

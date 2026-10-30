@@ -12,13 +12,13 @@
 #
 # Usage: heartsmp-patch-build.sh <upstream InteractiveChat-2026.1.3.0 jar> <output jar>
 # Needs: JAVA_HOME (JDK 17+), unzip, zip-capable `jar` tool, and in ~/.m2: paper-api 26.2, bungeecord-chat,
-# guava, adventure-api/key 5.2.0, examination-api, ProtocolLib 5.3.0 (compile-only, for API signatures).
+# bungeecord-serializer, gson (bungee's ComponentSerializer, server classpath), guava, adventure-api/key 5.2.0, examination-api, ProtocolLib 5.3.0 (compile-only, for API signatures).
 set -euo pipefail
 
 BASE_JAR="$1"
 OUT_JAR="$2"
 BASE_VERSION="2026.1.3.0"
-NEW_VERSION="2026.1.3.0-heartsmp3"
+NEW_VERSION="2026.1.3.0-heartsmp4"
 REPO="$(cd "$(dirname "$0")" && pwd)"
 M2="${M2_REPO:-$HOME/.m2/repository}"
 JAVA_BIN="${JAVA_HOME:?set JAVA_HOME}/bin"
@@ -42,6 +42,8 @@ CHANGED=(
   common/src/main/java/com/loohp/interactivechat/platform/protocollib/ProtocolLibOutMessagePacketHelper.java
   common/src/main/java/com/loohp/interactivechat/updater/Version.java
   common/src/main/java/com/loohp/interactivechat/utils/ChatColorUtils.java
+  common/src/main/java/com/loohp/interactivechat/utils/ChatComponentType.java
+  common/src/main/java/com/loohp/interactivechat/utils/ComponentConversionCache.java
   common/src/main/java/com/loohp/interactivechat/utils/ComponentReplacing.java
   common/src/main/java/com/loohp/interactivechat/utils/RegexCache.java
 )
@@ -68,6 +70,8 @@ CP="$(to_native "$BASE_JAR")"
 for dep in \
   io/papermc/paper/paper-api/26.2.build.121-stable/paper-api-26.2.build.121-stable.jar \
   net/md-5/bungeecord-chat/1.21-R0.4-SNAPSHOT/bungeecord-chat-1.21-R0.4-SNAPSHOT.jar \
+  net/md-5/bungeecord-serializer/1.21-R0.4-SNAPSHOT/bungeecord-serializer-1.21-R0.4-SNAPSHOT.jar \
+  com/google/code/gson/gson/2.11.0/gson-2.11.0.jar \
   com/google/guava/guava/33.5.0-jre/guava-33.5.0-jre.jar \
   net/kyori/adventure-api/5.2.0/adventure-api-5.2.0.jar \
   net/kyori/adventure-key/5.2.0/adventure-key-5.2.0.jar \
