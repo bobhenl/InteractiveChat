@@ -26,12 +26,12 @@ import com.loohp.interactivechat.api.events.PreChatPacketSendEvent;
 import com.loohp.interactivechat.api.events.PrePacketComponentProcessEvent;
 import com.loohp.interactivechat.hooks.bedrock.BedrockHook;
 import com.loohp.interactivechat.modules.PlayernameDisplay;
-import com.loohp.interactivechat.utils.ComponentConversionCache;
 import com.loohp.interactivechat.objectholders.CustomPlaceholder;
 import com.loohp.interactivechat.objectholders.CustomPlaceholder.ParsePlayer;
 import com.loohp.interactivechat.objectholders.ICPlaceholder;
 import com.loohp.interactivechat.objectholders.WebData;
 import com.loohp.interactivechat.registry.Registry;
+import com.loohp.interactivechat.utils.ComponentConversionCache;
 import com.loohp.interactivechat.utils.ComponentModernizing;
 import com.loohp.interactivechat.utils.InteractiveChatComponentSerializer;
 import com.loohp.interactivechat.utils.MCVersion;
@@ -77,6 +77,16 @@ public class UnchangedMessageFastPath {
     public static volatile int statsLogMinutes = 0;
 
     private static final ConcurrentHashMap<String, LongAdder> STATS = new ConcurrentHashMap<>();
+
+    // The receiver-independent result per component instance. ComponentConversionCache hands every receiver of a
+    // broadcast the same instance, so the scan runs once per broadcast. Entries are only trusted for a second, since
+    // online names, Discord attachments and the config can change.
+    private static final int REASON_CACHE_MAX = 1024;
+    private static final long REASON_CACHE_MILLIS = 1000;
+    private static final String NO_REASON = "";
+    private static final ConcurrentHashMap<ComponentConversionCache.IdentityKey, CachedReason> REASONS = new ConcurrentHashMap<>();
+    private static final LongAdder REASON_HITS = new LongAdder();
+    private static final LongAdder REASON_MISSES = new LongAdder();
     private static final AtomicLong NEXT_STATS_LOG = new AtomicLong(0);
 
     // ProcessCommands / ProcessAccurateSender (PATTERN_0/1) and Registry.ID_PATTERN all need one of these literals.
@@ -148,6 +158,9 @@ public class UnchangedMessageFastPath {
             sb.append(" | ").append(entry.getKey()).append(": ").append(entry.getValue());
         }
         sb.append(" | ").append(ComponentConversionCache.statsAndReset());
+        long hits = REASON_HITS.sumThenReset();
+        long misses = REASON_MISSES.sumThenReset();
+        sb.append(" | check cache hits: ").append(hits).append("/").append(hits + misses);
         InteractiveChat.plugin.getLogger().info(sb.toString());
     }
 
@@ -155,6 +168,35 @@ public class UnchangedMessageFastPath {
      * @return null when processing could not change the message for this receiver, otherwise a short reason.
      */
     private static String fullPathReason(Component component, Player receiver) {
+        // ComponentStyling.stripColor for receivers with chat colors disabled.
+        if (!PlayerUtils.canChatColor(receiver)) {
+            return "receiver: chat colors off";
+        }
+        // BedrockHook records messages for Bedrock receivers' recent messages form.
+        if (hasBedrockHookListener() && BedrockHook.isBedrockPlayer(receiver.getUniqueId())) {
+            return "BedrockHook (Bedrock receiver)";
+        }
+
+        ComponentConversionCache.IdentityKey key = new ComponentConversionCache.IdentityKey(component);
+        long now = System.currentTimeMillis();
+        CachedReason cached = REASONS.get(key);
+        if (cached != null && now - cached.time < REASON_CACHE_MILLIS) {
+            REASON_HITS.increment();
+            return cached.reason == NO_REASON ? null : cached.reason;
+        }
+        REASON_MISSES.increment();
+        String reason = componentReason(component);
+        if (REASONS.size() >= REASON_CACHE_MAX) {
+            REASONS.clear();
+        }
+        REASONS.put(key, new CachedReason(reason == null ? NO_REASON : reason, now));
+        return reason;
+    }
+
+    /**
+     * The checks that do not depend on the receiver.
+     */
+    private static String componentReason(Component component) {
 
         // Steps that cannot be predicted cheaply, or that depend on a sender/remote state: never fast path.
         // Bungeecord mode: remote senders, delayed reprocessing and placeholder forwarding.
@@ -171,11 +213,6 @@ public class UnchangedMessageFastPath {
         if (InteractiveChat.craftEngineFontCompatibility && !InteractiveChat.craftEngineFontCompatibilityFonts.isEmpty()) {
             return "config: craftengine fonts";
         }
-        // ComponentStyling.stripColor for receivers with chat colors disabled.
-        if (!PlayerUtils.canChatColor(receiver)) {
-            return "receiver: chat colors off";
-        }
-
         // One walk: IC plain text (same string as InteractiveChatComponentSerializer.plainText(), which every module
         // matches its keyword against), whether any text has a section sign, whether any part shows an item.
         ScanResult scan = new ScanResult();
@@ -199,7 +236,7 @@ public class UnchangedMessageFastPath {
             return "id or mention tag";
         }
 
-        String listener = listenersBlockingFastPath(receiver, plain);
+        String listener = listenersBlockingFastPath(plain);
         if (listener != null) {
             return "listener " + listener;
         }
@@ -274,7 +311,7 @@ public class UnchangedMessageFastPath {
      * - InteractiveChat's own BedrockHook (PreChatPacketSendEvent): records messages for Bedrock receivers' recent
      *   messages form -> full path for Bedrock receivers.
      */
-    private static String listenersBlockingFastPath(Player receiver, String plain) {
+    private static String listenersBlockingFastPath(String plain) {
         for (RegisteredListener registeredListener : PrePacketComponentProcessEvent.getHandlerList().getRegisteredListeners()) {
             Listener listener = registeredListener.getListener();
             if (!listener.getClass().getName().equals(DISCORDSRV_ADDON_INBOUND_LISTENER) || !isAttachmentDataEmpty(listener.getClass())) {
@@ -292,11 +329,29 @@ public class UnchangedMessageFastPath {
             if (!(listener instanceof BedrockHook)) {
                 return listener.getClass().getName();
             }
-            if (BedrockHook.isBedrockPlayer(receiver.getUniqueId())) {
-                return "BedrockHook (Bedrock receiver)";
-            }
         }
         return null;
+    }
+
+    private static boolean hasBedrockHookListener() {
+        for (RegisteredListener registeredListener : PreChatPacketSendEvent.getHandlerList().getRegisteredListeners()) {
+            if (registeredListener.getListener() instanceof BedrockHook) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static final class CachedReason {
+
+        private final String reason;
+        private final long time;
+
+        private CachedReason(String reason, long time) {
+            this.reason = reason;
+            this.time = time;
+        }
+
     }
 
     private static boolean isAttachmentDataEmpty(Class<?> listenerClass) {
