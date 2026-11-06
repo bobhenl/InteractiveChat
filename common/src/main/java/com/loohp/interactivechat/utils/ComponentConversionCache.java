@@ -24,9 +24,11 @@ import com.loohp.interactivechat.nms.NMS;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 
+import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Function;
 
 /**
  * HeartSMP: a broadcast reaches every player as the same JSON, and IC turns it into the same adventure component
@@ -48,20 +50,80 @@ public class ComponentConversionCache {
     private static final long NMS_MILLIS = 1000;
     private static final Map<NmsKey, TimedComponent> FROM_NMS = new ConcurrentHashMap<>();
 
+    private static final String PAPER_WRAPPER_CLASS = "io.papermc.paper.adventure.AdventureComponent";
+    private static final String PAPER_WRAPPER_ACCESSOR = "adventure$component";
+    private static final Map<AdventureKey, Component> FROM_ADVENTURE = new ConcurrentHashMap<>();
+    private static volatile Class<?> paperWrapperClass = null;
+    private static volatile Method paperWrapperAccessor = null;
+
     private static final LongAdder HITS = new LongAdder();
     private static final LongAdder MISSES = new LongAdder();
 
     public static Component fromNms(Object handle, Player player) {
-        NmsKey key = new NmsKey(handle, player == null ? "" : player.getLocale());
+        return fromNms(handle, player == null ? "" : player.getLocale(), nms -> NMS.getInstance().serializeChatComponent(nms, player));
+    }
+
+    static Component fromNms(Object handle, String locale, Function<Object, String> serializer) {
+        // Paper wraps every Player#sendMessage in a new AdventureComponent, so a plugin's broadcast has a different
+        // handle for every receiver and the instance cache below never hits. Inside is an immutable adventure
+        // component, which can be compared by value and needs no time limit: the only other input to the JSON is the
+        // locale (the NMS serializers use the player for nothing else). The wrapper's own equals is not used, it would
+        // run the conversion this avoids.
+        Object adventure = unwrapPaperComponent(handle);
+        if (adventure != null) {
+            AdventureKey key = new AdventureKey(adventure, locale);
+            Component cached = FROM_ADVENTURE.get(key);
+            if (cached != null) {
+                HITS.increment();
+                return cached;
+            }
+            Component component = deserialize(serializer.apply(handle));
+            put(FROM_ADVENTURE, key, component);
+            return component;
+        }
+        NmsKey key = new NmsKey(handle, locale);
         long now = System.currentTimeMillis();
         TimedComponent cached = FROM_NMS.get(key);
         if (cached != null && now - cached.time < NMS_MILLIS) {
             HITS.increment();
             return cached.component;
         }
-        Component component = deserialize(NMS.getInstance().serializeChatComponent(handle, player));
+        Component component = deserialize(serializer.apply(handle));
         put(FROM_NMS, key, new TimedComponent(component, now));
         return component;
+    }
+
+    /**
+     * @return the adventure component inside Paper's wrapper, or null when the handle is anything else or the running
+     * server has no such accessor (the caller then falls back to the instance cache).
+     */
+    private static Object unwrapPaperComponent(Object handle) {
+        if (handle == null) {
+            return null;
+        }
+        Class<?> type = handle.getClass();
+        if (type != paperWrapperClass) {
+            if (!type.getName().equals(PAPER_WRAPPER_CLASS)) {
+                return null;
+            }
+            Method accessor = null;
+            try {
+                accessor = type.getMethod(PAPER_WRAPPER_ACCESSOR);
+                accessor.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+            paperWrapperAccessor = accessor;
+            paperWrapperClass = type;
+        }
+        Method accessor = paperWrapperAccessor;
+        if (accessor == null) {
+            return null;
+        }
+        try {
+            return accessor.invoke(handle);
+        } catch (Throwable e) {
+            return null;
+        }
     }
 
     public static Component deserialize(String json) {
@@ -101,6 +163,7 @@ public class ComponentConversionCache {
         SERIALIZED.clear();
         SERIALIZED_LEGACY.clear();
         FROM_NMS.clear();
+        FROM_ADVENTURE.clear();
     }
 
     public static String statsAndReset() {
@@ -155,6 +218,32 @@ public class ComponentConversionCache {
         @Override
         public int hashCode() {
             return System.identityHashCode(handle) * 31 + locale.hashCode();
+        }
+
+    }
+
+    private static final class AdventureKey {
+
+        private final Object adventure;
+        private final String locale;
+
+        private AdventureKey(Object adventure, String locale) {
+            this.adventure = adventure;
+            this.locale = locale;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof AdventureKey)) {
+                return false;
+            }
+            AdventureKey key = (AdventureKey) other;
+            return key.locale.equals(locale) && key.adventure.equals(adventure);
+        }
+
+        @Override
+        public int hashCode() {
+            return adventure.hashCode() * 31 + locale.hashCode();
         }
 
     }

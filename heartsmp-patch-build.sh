@@ -18,7 +18,7 @@ set -euo pipefail
 BASE_JAR="$1"
 OUT_JAR="$2"
 BASE_VERSION="2026.1.3.0"
-NEW_VERSION="2026.1.3.0-heartsmp5"
+NEW_VERSION="2026.1.3.0-heartsmp6"
 REPO="$(cd "$(dirname "$0")" && pwd)"
 M2="${M2_REPO:-$HOME/.m2/repository}"
 JAVA_BIN="${JAVA_HOME:?set JAVA_HOME}/bin"
@@ -32,12 +32,15 @@ fi
 trap 'rm -rf "$WORK"' EXIT
 
 CHANGED=(
+  common/src/main/java/com/loohp/interactivechat/Commands.java
   common/src/main/java/com/loohp/interactivechat/config/ConfigManager.java
   common/src/main/java/com/loohp/interactivechat/listeners/packet/MessagePacketHandler.java
   common/src/main/java/com/loohp/interactivechat/listeners/packet/listeners/OutMessagePacket.java
   common/src/main/java/com/loohp/interactivechat/listeners/packet/listeners/UnchangedMessageFastPath.java
+  common/src/main/java/com/loohp/interactivechat/modules/HoverableItemDisplay.java
   common/src/main/java/com/loohp/interactivechat/modules/PlayernameDisplay.java
   common/src/main/java/com/loohp/interactivechat/modules/ProcessExternalMessage.java
+  common/src/main/java/com/loohp/interactivechat/objectholders/LazyHoverItemStore.java
   common/src/main/java/com/loohp/interactivechat/objectholders/ModernChatCompletionTask.java
   common/src/main/java/com/loohp/interactivechat/platform/protocollib/ProtocolLibOutMessagePacketHelper.java
   common/src/main/java/com/loohp/interactivechat/updater/Version.java

@@ -30,6 +30,7 @@ import com.loohp.interactivechat.listeners.MapViewer;
 import com.loohp.interactivechat.modules.CommandsDisplay;
 import com.loohp.interactivechat.modules.CustomPlaceholderDisplay;
 import com.loohp.interactivechat.modules.EnderchestDisplay;
+import com.loohp.interactivechat.modules.HoverableItemDisplay;
 import com.loohp.interactivechat.modules.InventoryDisplay;
 import com.loohp.interactivechat.modules.ItemDisplay;
 import com.loohp.interactivechat.modules.PlayernameDisplay;
@@ -486,7 +487,7 @@ public class Commands implements CommandExecutor, TabCompleter {
                     Inventory inv = InteractiveChat.itemDisplay.get(args[1]);
                     if (inv != null) {
                         Scheduler.runTask(InteractiveChat.plugin, () -> player.openInventory(inv), player);
-                    } else {
+                    } else if (!HoverableItemDisplay.openLazyItem(player, args[1])) {
                         InteractiveChat.sendMessage(player, PlaceholderAPIUtils.setPlaceholders(player, InteractiveChat.invExpiredMessage));
                     }
                     break;
