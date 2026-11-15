@@ -111,6 +111,7 @@ public class AsyncChatSendingExecutor implements AutoCloseable {
 
     public void send(PlatformPacket<?> packet, Player player, UUID id) {
         OutboundPacket<?> outboundPacket = new OutboundPacket<>(player, packet);
+        warm(packet);
 
         if (sendingQueue.size() >= MAX_SENDING_QUEUE_SIZE) {
             return;
@@ -263,6 +264,26 @@ public class AsyncChatSendingExecutor implements AutoCloseable {
                 }
             }
         }, "InteractiveChat Async ChatPacket Ordered Sending Thread").start();
+    }
+
+    /**
+     * HeartSMP: ProtocolLib puts every packet it sends unfiltered into a hash set, and the hash of a chat packet
+     * whose text is an Adventure component converts that whole component to a vanilla one first. Paper caches the
+     * converted component, so do the conversion here on the chat thread instead of in packetSender on the main
+     * thread (about 10 % of the tick on Clash, 2026-11-15).
+     */
+    private static void warm(PlatformPacket<?> packet) {
+        try {
+            Object handle = packet.getHandle();
+            if (handle instanceof com.comphenix.protocol.events.PacketContainer) {
+                handle = ((com.comphenix.protocol.events.PacketContainer) handle).getHandle();
+            }
+            if (handle != null) {
+                handle.hashCode();
+            }
+        } catch (Throwable ignored) {
+            // Another protocol platform or a packet that cannot be hashed yet: the main thread does it as before.
+        }
     }
 
     public ScheduledTask packetSender() {
